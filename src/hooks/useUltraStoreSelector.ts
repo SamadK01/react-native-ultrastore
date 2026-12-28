@@ -1,64 +1,83 @@
 /**
- * useUltraStoreSelector Hook
- * Subscribe to partial state for optimized re-renders
+ * useUltraStoreSelector Hook (v4.0)
+ * Tear-free partial state subscription with stable inline selector support & custom equality
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { getStore } from '../store';
-import type { Selector } from '../types';
+import type { EqualityFn, Selector } from '../types';
 import type { StorageEngine } from '../storage';
 
 /**
- * Hook to subscribe to a selected portion of the store
- * Optimizes re-renders by only updating when selected value changes
- *
- * @param key - Store key
- * @param selector - Function to select portion of state
- * @param initialValue - Initial value for the store
- * @param storage - Optional custom storage instance
- * @returns Selected value
- *
- * @example
- * ```tsx
- * const userName = useUltraStoreSelector(
- *   'user',
- *   (user) => user.name,
- *   { name: '', token: '' }
- * );
- * ```
+ * Subscribe to a selected slice of store state.
+ * Inline selectors never trigger re-subscriptions, and passing `shallowEqual`
+ * avoids re-renders when returning derived objects or arrays.
  */
 export function useUltraStoreSelector<T, R>(
   key: string,
   selector: Selector<T, R>,
   initialValue: T,
-  storage?: StorageEngine
+  storage?: StorageEngine,
+  equalityFn: EqualityFn<R> = Object.is
 ): R {
   const store = getStore(key, initialValue, storage);
-  const [selectedValue, setSelectedValue] = useState<R>(() =>
-    selector(store.getValue())
+
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+
+  const equalityRef = useRef(equalityFn);
+  equalityRef.current = equalityFn;
+
+  const cacheRef = useRef<{
+    hasValue: boolean;
+    store: typeof store;
+    selector: Selector<T, R>;
+    rawValue: T;
+    selected: R;
+  }>({
+    hasValue: false,
+    store,
+    selector,
+    rawValue: undefined as unknown as T,
+    selected: undefined as unknown as R,
+  });
+
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => store.subscribe(onStoreChange),
+    [store]
   );
-  const isMountedRef = useRef(true);
-  const previousSelectedRef = useRef(selectedValue);
 
-  useEffect(() => {
-    isMountedRef.current = true;
+  const getSnapshot = useCallback((): R => {
+    const rawValue = store.getValue();
+    const cache = cacheRef.current;
 
-    const unsubscribe = store.subscribe((newValue) => {
-      if (isMountedRef.current) {
-        const newSelected = selector(newValue);
-        // Only update if selected value changed (shallow comparison)
-        if (newSelected !== previousSelectedRef.current) {
-          previousSelectedRef.current = newSelected;
-          setSelectedValue(newSelected);
-        }
-      }
-    });
+    if (
+      cache.hasValue &&
+      cache.store === store &&
+      cache.selector === selectorRef.current &&
+      Object.is(cache.rawValue, rawValue)
+    ) {
+      return cache.selected;
+    }
 
-    return () => {
-      isMountedRef.current = false;
-      unsubscribe();
-    };
-  }, [store, selector]);
+    const nextSelected = selectorRef.current(rawValue);
+    if (
+      cache.hasValue &&
+      cache.store === store &&
+      equalityRef.current(cache.selected, nextSelected)
+    ) {
+      cache.selector = selectorRef.current;
+      cache.rawValue = rawValue;
+      return cache.selected;
+    }
 
-  return selectedValue;
+    cache.hasValue = true;
+    cache.store = store;
+    cache.selector = selectorRef.current;
+    cache.rawValue = rawValue;
+    cache.selected = nextSelected;
+    return nextSelected;
+  }, [store]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }

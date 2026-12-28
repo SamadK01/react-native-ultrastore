@@ -1,28 +1,16 @@
 /**
  * Logger Middleware
- * Logs all storage operations
+ * Logs storage operations in development mode
  */
 
 import type { Middleware } from '../types';
+import { isDev } from '../utils/env';
 
 const sanitize = (s: string) =>
   String(s)
     .replace(/[\r\n\t]/g, ' ')
     .slice(0, 200);
 
-/**
- * Create a logger middleware for debugging
- *
- * @param options - Logger options
- * @returns Middleware instance
- *
- * @example
- * ```tsx
- * import { defaultStorage, createLoggerMiddleware } from 'react-native-ultrastore';
- *
- * defaultStorage.use(createLoggerMiddleware({ collapsed: true }));
- * ```
- */
 export function createLoggerMiddleware(options?: {
   collapsed?: boolean;
   colors?: boolean;
@@ -31,7 +19,7 @@ export function createLoggerMiddleware(options?: {
 
   return {
     onBeforeSet: (key, value, oldValue) => {
-      if (__DEV__) {
+      if (isDev()) {
         const safeKey = sanitize(key);
         const groupFn = collapsed ? console.groupCollapsed : console.group;
         groupFn(
@@ -44,7 +32,7 @@ export function createLoggerMiddleware(options?: {
       }
     },
     onAfterGet: (key, value) => {
-      if (__DEV__) {
+      if (isDev()) {
         console.log(
           `%c[UltraStore] GET ${sanitize(key)}`,
           colors ? 'color: #2196F3; font-weight: bold' : '',
@@ -53,7 +41,7 @@ export function createLoggerMiddleware(options?: {
       }
     },
     onDelete: (key) => {
-      if (__DEV__) {
+      if (isDev()) {
         console.log(
           `%c[UltraStore] DELETE ${sanitize(key)}`,
           colors ? 'color: #F44336; font-weight: bold' : ''

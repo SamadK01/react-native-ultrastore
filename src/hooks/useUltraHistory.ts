@@ -1,88 +1,135 @@
-import { useState, useCallback } from 'react';
-import { useUltraStore } from './useUltraStore';
-
 /**
- * Hook to manage history (undo/redo) for a specific store key.
- *
- * @param key - The store key to track
- * @param initialValue - Initial value
- * @param options - maxHistory: number of states to keep (default 20)
+ * useUltraHistory Hook (v4.0)
+ * StrictMode-safe Undo/Redo history for persisted state (optional custom storage & history persistence)
  */
+
+import { useCallback, useRef, useState } from 'react';
+import { useUltraStore } from './useUltraStore';
+import { defaultStorage, type StorageEngine } from '../storage';
+
+export interface UltraHistoryOptions {
+  /** Maximum number of past states to keep. Default: 20 */
+  maxHistory?: number;
+  /** Optional custom storage instance */
+  storage?: StorageEngine;
+  /** Persist undo/redo stacks alongside the key. Default: false */
+  persistHistory?: boolean;
+}
+
+interface HistoryState<T> {
+  past: T[];
+  future: T[];
+}
+
 export function useUltraHistory<T>(
   key: string,
   initialValue: T,
-  options: { maxHistory?: number } = {}
+  options: UltraHistoryOptions = {}
 ) {
-  const { maxHistory = 20 } = options;
-  const [value, setStoreValue] = useUltraStore<T>(key, initialValue);
+  const {
+    maxHistory = 20,
+    storage = defaultStorage,
+    persistHistory = false,
+  } = options;
+  const historyStorageKey = `__ultrahistory__${key}`;
 
-  const [past, setPast] = useState<T[]>([]);
-  const [future, setFuture] = useState<T[]>([]);
+  const [value, setStoreValue] = useUltraStore<T>(key, initialValue, storage);
+  const valueRef = useRef(value);
+  valueRef.current = value;
 
-  // Override setValue to track history
+  const [history, setHistory] = useState<HistoryState<T>>(() => {
+    if (persistHistory) {
+      const saved = storage.get<HistoryState<T>>(historyStorageKey);
+      if (saved && Array.isArray(saved.past) && Array.isArray(saved.future)) {
+        return saved;
+      }
+    }
+    return { past: [], future: [] };
+  });
+
+  const historyRef = useRef(history);
+  historyRef.current = history;
+
+  const commitHistory = useCallback(
+    (next: HistoryState<T>) => {
+      historyRef.current = next;
+      setHistory(next);
+      if (persistHistory) {
+        storage.set(historyStorageKey, next);
+      }
+    },
+    [persistHistory, storage, historyStorageKey]
+  );
+
   const setValue = useCallback(
     (newValue: T | ((prev: T) => T)) => {
-      setStoreValue((current: T) => {
-        const resolvedValue =
-          typeof newValue === 'function'
-            ? (newValue as Function)(current)
-            : newValue;
+      const current = valueRef.current;
+      const resolvedValue =
+        typeof newValue === 'function'
+          ? (newValue as (prev: T) => T)(current)
+          : newValue;
 
-        // Push current state to past before updating
-        setPast((p) => {
-          const newPast = [...p, current];
-          // Limit history size
-          if (newPast.length > maxHistory) {
-            return newPast.slice(newPast.length - maxHistory);
-          }
-          return newPast;
-        });
+      if (Object.is(resolvedValue, current)) {
+        return;
+      }
 
-        // Clear future when making a new change
-        setFuture([]);
+      const nextPast = [...historyRef.current.past, current];
+      const trimmedPast =
+        nextPast.length > maxHistory
+          ? nextPast.slice(nextPast.length - maxHistory)
+          : nextPast;
 
-        return resolvedValue;
-      });
+      commitHistory({ past: trimmedPast, future: [] });
+      setStoreValue(resolvedValue);
     },
-    [setStoreValue, maxHistory]
+    [maxHistory, commitHistory, setStoreValue]
   );
 
   const undo = useCallback(() => {
+    const { past, future } = historyRef.current;
     if (past.length === 0) {
       return;
     }
 
     const previous = past[past.length - 1];
-    setPast((p) => p.slice(0, p.length - 1));
+    const current = valueRef.current;
 
-    setStoreValue((current: T) => {
-      setFuture((f) => [current, ...f]);
-      return previous;
+    commitHistory({
+      past: past.slice(0, past.length - 1),
+      future: [current, ...future],
     });
-  }, [past, setStoreValue]);
+    setStoreValue(previous);
+  }, [commitHistory, setStoreValue]);
 
   const redo = useCallback(() => {
+    const { past, future } = historyRef.current;
     if (future.length === 0) {
       return;
     }
 
     const next = future[0];
-    setFuture((f) => f.slice(1));
+    const current = valueRef.current;
 
-    setStoreValue((current: T) => {
-      setPast((p) => [...p, current]);
-      return next;
+    commitHistory({
+      past: [...past, current],
+      future: future.slice(1),
     });
-  }, [future, setStoreValue]);
+    setStoreValue(next);
+  }, [commitHistory, setStoreValue]);
+
+  const clearHistory = useCallback(() => {
+    commitHistory({ past: [], future: [] });
+  }, [commitHistory]);
 
   return {
     value,
     setValue,
     undo,
     redo,
-    past,
-    future,
-    canUndo: past.length > 0,
-    canRedo: future.length > 0,
+    clearHistory,
+    past: history.past,
+    future: history.future,
+    canUndo: history.past.length > 0,
+    canRedo: history.future.length > 0,
   };
 }

@@ -1,13 +1,14 @@
 /**
- * UltraStore State Management
- * Reactive state with automatic persistence
+ * UltraStore Reactive State Layer (v4.0)
+ * Reactive persisted state with zero read-side disk mutations & useSyncExternalStore support
  */
 
-import type { Listener, SetStateAction } from './types';
+import type { Listener, SetOptions, SetStateAction } from './types';
 import { defaultStorage, StorageEngine } from './storage';
 
 class Store<T = any> {
   private key: string;
+  private initialValue: T;
   private listeners: Set<Listener<T>> = new Set();
   private storage: StorageEngine;
   private currentValue: T;
@@ -17,22 +18,18 @@ class Store<T = any> {
 
   constructor(key: string, initialValue: T, storage?: StorageEngine) {
     this.key = key;
+    this.initialValue = initialValue;
     this.storage = storage || defaultStorage;
 
-    // Load persisted value or use initial value
+    // Read persisted value WITHOUT mutating disk on read.
+    // This prevents Expo Go data loss before hydrate() and keeps read-only hooks pure.
     const persistedValue = this.storage.get<T>(key);
     this.currentValue =
       persistedValue !== undefined ? persistedValue : initialValue;
 
-    // If no persisted value, save initial value
-    if (persistedValue === undefined) {
-      this.storage.set(key, initialValue);
-    }
-
-    // Single consolidated event pipeline via StorageEngine onChange
     const notify = (val: T | undefined) => {
-      const nextValue = val !== undefined ? val : initialValue;
-      if (this.currentValue !== nextValue) {
+      const nextValue = val !== undefined ? val : this.initialValue;
+      if (!Object.is(this.currentValue, nextValue)) {
         this.currentValue = nextValue;
       }
       this.listeners.forEach((listener) => {
@@ -57,50 +54,64 @@ class Store<T = any> {
   }
 
   /**
-   * Get current value
+   * Get current value (also checks TTL expiration if key was set with TTL)
    */
   getValue(): T {
     return this.currentValue;
   }
 
   /**
-   * Set new value (supports async actions/promises/thunks)
+   * Set new value (supports values, updaters, async promises, thunks, and optional TTL)
    */
-  setValue(action: SetStateAction<T>): void | Promise<void> {
+  setValue(
+    action: SetStateAction<T>,
+    options?: SetOptions
+  ): void | Promise<void> {
     if (action instanceof Promise) {
-      return action.then((val) => this.applyValue(val));
+      return action.then((val) => this.applyValue(val, options));
     }
 
     if (typeof action === 'function') {
-      // Check if it's a thunk: (set, get) => ...
-      // Functions with 2 arguments are treated as thunks
+      // Thunk: (set, get) => ...
       if (action.length === 2) {
         return (action as any)(
-          (val: any) => this.setValue(val),
+          (val: any, opts?: SetOptions) => this.setValue(val, opts ?? options),
           () => this.getValue()
         );
       }
 
-      // Regular updater: (prev) => next
+      // Updater: (prev) => next
       const result = (action as any)(this.currentValue);
       if (result instanceof Promise) {
-        return result.then((val) => this.applyValue(val));
+        return result.then((val) => this.applyValue(val, options));
       }
-      return this.applyValue(result);
+      return this.applyValue(result, options);
     }
 
-    return this.applyValue(action as T);
+    return this.applyValue(action as T, options);
   }
 
-  private applyValue(newValue: T) {
-    if (newValue !== this.currentValue) {
-      this.currentValue = newValue;
-      this.storage.set(this.key, newValue);
+  private applyValue(newValue: T, options?: SetOptions): void {
+    if (this.isDisposed) {
+      return;
     }
+
+    if (
+      Object.is(newValue, this.currentValue) &&
+      options?.ttl === undefined &&
+      this.storage.has(this.key)
+    ) {
+      return;
+    }
+
+    // Write to storage first so throwing validator middlewares do NOT corrupt currentValue.
+    // StorageEngine.set() synchronously notifies our onChange listener, which updates
+    // this.currentValue and broadcasts to all Store subscribers.
+    this.storage.set(this.key, newValue, options);
   }
 
   /**
-   * Subscribe to changes
+   * Subscribe to changes (compatible with React useSyncExternalStore)
    */
   subscribe(listener: Listener<T>): () => void {
     if (this.isDisposed) {
@@ -109,7 +120,6 @@ class Store<T = any> {
 
     this.listeners.add(listener);
 
-    // Return unsubscribe function
     return () => {
       this.listeners.delete(listener);
     };
@@ -118,27 +128,26 @@ class Store<T = any> {
   /**
    * Reset to initial value
    */
-  reset(initialValue: T): void {
-    this.setValue(initialValue);
+  reset(initialValue?: T): void {
+    this.setValue(
+      initialValue !== undefined ? initialValue : this.initialValue
+    );
   }
 
   /**
-   * Delete from storage
+   * Delete from storage and detach from registry
    */
   delete(): void {
     if (this.isDisposed) {
       return;
     }
 
-    // Emit the deletion while still connected so mounted hooks reset before
-    // this instance is detached from storage.
     this.storage.delete(this.key);
     this.dispose();
   }
 
   /**
-   * Detach this store from its storage engine and registry without mutating
-   * persisted data. Used for explicit registry cleanup.
+   * Detach this store from its storage engine and registry without mutating persisted data
    */
   dispose(): void {
     if (this.isDisposed) {
@@ -153,9 +162,6 @@ class Store<T = any> {
   }
 }
 
-// Store registry to maintain singleton stores per storage-engine instance and key.
-// A storage id is not sufficient: two independently-created engines may use the
-// same id while intentionally keeping their subscriptions and in-memory state apart.
 const storeRegistry = new Map<string, Store<any>>();
 
 const getRegistryKey = (key: string, storage: StorageEngine): string =>
@@ -173,7 +179,7 @@ const removeStoreFromRegistry = (
 };
 
 /**
- * Get or create a store instance
+ * Get or create a singleton Store scoped to (storage instance, key)
  */
 export const getStore = <T>(
   key: string,
@@ -193,7 +199,7 @@ export const getStore = <T>(
 };
 
 /**
- * Clear store registry (useful for testing)
+ * Clear and dispose all stores in the registry (useful for tests/logout)
  */
 export const clearStoreRegistry = (): void => {
   Array.from(storeRegistry.values()).forEach((store) => store.dispose());

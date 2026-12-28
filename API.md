@@ -1,118 +1,138 @@
-# API reference — v3.1
+# API Reference — v4.0
 
-All root APIs are imported from `react-native-ultrastore`. Use the documented sub-paths for optional integrations.
+All core APIs are available from `react-native-ultrastore`. Narrow subpath imports (`/query`, `/zustand`, `/tanstack`, `/jotai`, `/redux`, `/atom`, `/ai`) keep bundles minimal.
 
-## Storage
+## Storage Engine
 
 ```ts
 createStorage(options?: UltraStoreOptions): StorageEngine
 defaultStorage: StorageEngine
 
-interface UltraStoreOptions { id?: string; encryptionKey?: string }
-type Listener<T> = (value: T) => void
+interface UltraStoreOptions {
+  id?: string;
+  encryptionKey?: string;
+  path?: string;                           // iOS App Group / custom path
+  mode?: 'single-process' | 'multi-process';
+  readOnly?: boolean;
+  backend?: 'auto' | 'memory';
+  driver?: StorageDriver;
+  crossTabSync?: boolean;                  // Web localStorage cross-tab sync (default true)
+  nativeSync?: boolean;                    // MMKV addOnValueChangedListener sync (default true)
+  debug?: boolean;
+}
+
+interface SetOptions {
+  ttl?: number;                            // Auto-expire key after N ms
+}
 ```
 
-| Member | Signature | Edge behavior |
+| Member | Signature | Notes |
 | --- | --- | --- |
-| Read | `get<T>(key: string): T \| undefined` | Returns `undefined` for absent or corrupted payloads. |
-| Write | `set<T>(key: string, value: T): void` | Scalars use string/number/boolean fast paths; other values are JSON encoded. |
-| Batch | `setMany(updates: Record<string, any>): void` | Completes writes before one React-batched notification; not a native multi-key transaction. |
-| Delete | `delete(key: string): void` | Subscribers receive `undefined`. |
-| Clear | `clear(): void` | Invalidates every active key listener in this engine. |
-| Inspect | `has(key): boolean`, `getAllKeys(): string[]`, `getRawStorage(): MMKV \| null` | Raw storage is `null` on fallback. |
-| Fallback | `hydrate(): Promise<void>`, `getUsingFallback(): boolean` | Hydration is needed only on the native AsyncStorage fallback. |
-| Subscribe | `onChange<T>(key, listener): () => void`, `onBatchChange(listener): () => void` | Batch listeners receive `ReadonlyMap<string, any>`. |
-| Middleware | `use(middleware: Middleware): void`, `setDebug(enabled: boolean): void` | Middleware exceptions abort that set. |
+| Read | `get<T>(key: string): T \| undefined` | Scalar fast-paths (`s:`, `n:`, `b:`); auto-evicts expired TTL keys. |
+| Write | `set<T>(key: string, value: T, options?: SetOptions): void` | Zero-read fast path when no `onBeforeSet` middleware is attached. |
+| Binary | `setBuffer(key, Uint8Array \| ArrayBuffer)`, `getBuffer(key): Uint8Array \| undefined` | Uses MMKV v4 native `ArrayBuffer` (zero Base64); Base64 fallback on string-only backends. |
+| Batch | `setMany(updates: Record<string, any>, options?: SetOptions): void` | Commits all writes before one React-batched notification. |
+| Delete / Clear | `delete(key: string): void`, `clear(): void` | Notifies subscribers with `undefined`. |
+| TTL | `getTTL(key: string): number \| null`, `pruneExpired(): number` | Inspect remaining ms or sweep expired entries. |
+| Inspect | `has(key)`, `getAllKeys()`, `getBackend()`, `getStats()`, `getRawStorage()`, `supportsNativeBuffer()` | Full runtime diagnostics. |
+| Native Ops | `recrypt(newKey: string \| undefined): boolean`, `trim(): void` | MMKV runtime key rotation & disk compaction. |
+| Fallback | `hydrate(): Promise<void>`, `getIsHydrated(): boolean`, `getUsingFallback(): boolean`, `onHydrate(fn)` | Concurrent `hydrate()` calls are deduplicated; writes before hydration are never clobbered. |
+| Subscribe | `onChange<T>(key, listener): () => void`, `onBatchChange(listener): () => void` | Returns unsubscribe function. |
+| Middleware | `use(middleware: Middleware): () => void`, `setDebug(enabled)` | Returns unsubscribe function. |
+| Lifecycle | `destroy(): void` | Detaches native MMKV / Web `storage` listeners and clears subscribers. |
 
-`Middleware<T>` supports `onBeforeSet`, `onAfterSet`, `onBeforeGet`, `onAfterGet`, and `onDelete`. `createNamespace(namespace, options?)` returns a storage engine whose ID is `ultrastore-${namespace}`. `clearAll()`, `removeKey(key)`, and `getAllKeys()` operate on `defaultStorage`.
-
-## Persisted stores and hooks
+## Typed Schema Storage
 
 ```ts
-type SetStateAction<T> = T | Promise<T> | ((previous: T) => T | Promise<T>) | Thunk<T>
-type Thunk<T> = (set, get) => void | Promise<void>
+createTypedStorage<S extends Record<string, any>>(
+  defaults: S,
+  options?: UltraStoreOptions | StorageEngine
+): TypedStorage<S>
+```
 
-useUltraStore<T>(key, initialValue, storage?): [T, (action: SetStateAction<T>) => void | Promise<void>]
+Returns `{ engine, defaults, get, set, setMany, delete, has, getTTL, reset, resetAll, clear, hydrate, onChange, use, useStore, useValue, useSetter, useSelector, useHydrated }`.
+
+## React 18/19 Hooks (`useSyncExternalStore`)
+
+```ts
+useUltraStore<T>(key, initialValue, storage?): [T, (action: SetStateAction<T>, options?: SetOptions) => void | Promise<void>]
 useUltraStoreValue<T>(key, initialValue, storage?): T
-useUltraStoreSetter<T>(key, initialValue, storage?): (action: SetStateAction<T>) => void
-useUltraStoreSelector<T, R>(key, selector: (state: T) => R, initialValue, storage?): R
-useDerived<T extends any[], R>(keys: string[], compute: (...values: T) => R): R
-useUltraHistory<T>(key, initialValue, options?: { maxHistory?: number }): HistoryResult<T>
-getStore<T>(key, initialValue, storage?): Store<T>
-clearStoreRegistry(): void
+useUltraStoreSetter<T>(key, initialValue, storage?): (action: SetStateAction<T>, options?: SetOptions) => void | Promise<void>
+useUltraStoreSelector<T, R>(key, selector, initialValue, storage?, equalityFn?): R
+useDerived<T extends any[], R>(keys: string[], compute: (...values: T) => R, storage?, equalityFn?): R
+useUltraHistory<T>(key, initialValue, options?: { maxHistory?: number; storage?: StorageEngine; persistHistory?: boolean })
+useHydrated(storage?, options?: { autoHydrate?: boolean }): boolean
+shallowEqual<T>(a: T, b: T): boolean
 ```
 
-Store identity is scoped to the exact `StorageEngine` instance and key. `Store` exposes `getValue()`, `setValue(action)`, `subscribe(listener)`, `reset(initialValue)`, `delete()`, and `dispose()`. A selector uses reference equality; return stable values when avoiding renders matters. `useDerived` observes `defaultStorage` only.
+- All hooks use `useSyncExternalStore`: zero tearing, instant update when `key`/`storage` changes, and zero disk writes on read.
+- `useUltraStoreSelector` & `useDerived` accept `equalityFn` (e.g. `shallowEqual`) and never re-subscribe on inline callbacks.
 
-`HistoryResult<T>` contains `value`, `setValue`, `undo`, `redo`, `past`, `future`, `canUndo`, and `canRedo`. History is in memory and is not persisted separately.
-
-## Batching, atoms, migration, and middleware
+## Query, Mutation & Offline Queue (`react-native-ultrastore/query`)
 
 ```ts
-batchSet(updates: Record<string, any>, storage?: StorageEngine): void
-useBatchUpdate(storage?: StorageEngine): (updates: Record<string, any>) => void
+useUltraQuery<T, R = T>(queryKey, fetcher: (ctx?: { signal?: AbortSignal }) => Promise<T>, options?: UltraQueryOptions<T, R>): UltraQueryResult<R>
+useUltraMutation<TData, TVariables, TContext = unknown>(mutationFn, options?: UltraMutationOptions<TData, TVariables, TContext>): UltraMutationResult<TData, TVariables>
 
-createAtom<T>(key, initialValue, storage?): Atom<T>
-useUltraAtom<T>(atom: Atom<T>): [T, setter]
-interface Atom<T> { key: string; initialValue: T; storage?: StorageEngine }
+getQueryData<T>(queryKey, storage?): T | undefined
+setQueryData<T>(queryKey, updater, storage?, cacheTime?): T
+invalidateQueries(keyOrPrefix?, storage?): void
+prefetchQuery<T>(queryKey, fetcher, options?): Promise<T>
 
-createMigrationManager(storage, config: MigrationConfig): Promise<void>
-interface MigrationConfig { migrations: Record<number, MigrationFunc>; targetVersion: number; versionKey?: string }
-type MigrationFunc = (storage: StorageEngine) => void | Promise<void>
-
-createLoggerMiddleware(options?: { collapsed?: boolean; colors?: boolean }): Middleware
-createValidatorMiddleware<T>(rules: Record<string, (value: T) => boolean | string>): Middleware<T>
-createDevToolsMiddleware(): Middleware
+new OfflineMutationQueue(storage?, options?: { storageKey?: string; defaultMaxRetries?: number; onDeadLetter?: (item, error) => void })
 ```
 
-Migration versions must be non-negative integers. Missing/malformed persisted versions start at `0`; a failed handler leaves the stored version unchanged. Sparse migration maps are supported. Validator failure stops the write.
+`UltraQueryOptions`: `staleTime`, `cacheTime`, `refetchOnMount`, `refetchOnAppFocus`, `refetchInterval`, `retry`, `retryDelay`, `placeholderData`, `select`, `onSuccess`, `onError`, `storage`, `enabled`.
 
-## Zustand and query sub-paths
+`OfflineMutationQueue` methods: `registerHandler(type, fn)`, `enqueue(type, payload, opts?)`, `flush()`, `getPending()`, `size()`, `remove(id)`, `clear()`, `subscribe(fn)`.
+
+## Ecosystem Adapters
 
 ```ts
 // react-native-ultrastore/zustand
-createUltraZustandStorage(storage?: StorageEngine): {
-  getItem(name: string): string | null;
-  setItem(name: string, value: string): void;
-  removeItem(name: string): void;
-}
+createUltraZustandStorage(storage?, options?: SetOptions): { getItem, setItem, removeItem }
 
-// react-native-ultrastore/query
-useUltraQuery<T>(queryKey: string, fetcher: () => Promise<T>, options?: UltraQueryOptions<T>): UltraQueryResult<T>
+// react-native-ultrastore/tanstack
+createUltraTanStackStorage(storage?, options?: SetOptions): { getItem, setItem, removeItem }
+createUltraTanStackPersister<TClient>(options?: { storage?, key?, ttl?, serialize?, deserialize? }): { persistClient, restoreClient, removeClient }
+
+// react-native-ultrastore/jotai
+createUltraJotaiStorage<T>(storage?, options?: SetOptions): { getItem, setItem, removeItem, subscribe }
+
+// react-native-ultrastore/redux
+createUltraReduxStorage(storage?, options?: SetOptions): { getItem, setItem, removeItem } // Promise-based
 ```
 
-`UltraQueryOptions<T>`: `staleTime?`, `cacheTime?`, `refetchOnMount?`, `onSuccess?`, `onError?`, `storage?`, and `enabled?`. Durations must be finite non-negative values; invalid durations use defaults. `UltraQueryResult<T>` contains `data`, `error`, `status`, `isLoading`, `isError`, `isSuccess`, `isFetching`, `isStale`, `refetch`, and `invalidate`.
-
-The query hook persists `{ data, fetchedAt }`. Invalid cache shapes are treated as misses; only the latest active request may update a mounted hook.
-
-## AI sub-path
+## On-Device AI Kit (`react-native-ultrastore/ai`)
 
 ```ts
-// react-native-ultrastore/ai
-float32ArrayToBase64(vector: Float32Array): string
-base64ToFloat32Array(value: string): Float32Array
-cosineSimilarity(a: Float32Array, b: Float32Array): number
-euclideanDistance(a: Float32Array, b: Float32Array): number
-searchSimilarVectors(query, topK?, storage?, namespace?): VectorSearchResult[]
+new VectorStore<M>(storage?: StorageEngine, namespace?: string)
+// setVector(key, vector, metadata?)
+// setVectors(entries)
+// getVector(key): Float32Array | null
+// getMetadata(key): M | undefined
+// deleteVector(key)
+// searchSimilar(query, topK?, { minScore?, filter? })
+// searchNearest(query, topK?, { maxDistance?, filter? })
+// count(), listKeys(), clear(), clearCache(), dispose()
 
-new VectorStore(storage?: StorageEngine, namespace?: string)
-setVector(key: string, vector: Float32Array): void
-getVector(key: string): Float32Array | null
-deleteVector(key: string): void
-clearCache(): void
-searchSimilar(queryVector: Float32Array, topK?: number): VectorSearchResult[]
-searchNearest(queryVector: Float32Array, topK?: number): VectorDistanceResult[]
+new SemanticCache<T, M>(storage?, options?: { namespace?, defaultThreshold?, defaultTtl?, maxEntries? })
+// set(embedding, response, { key?, prompt?, ttl?, metadata? }): string
+// get(queryEmbedding, { threshold?, filter? }): SemanticCacheHit<T, M> | null
+// delete(key), clear(), size()
 
-new UltraStreamCache(storage?: StorageEngine)
-appendStreamToken(streamId: string, token: string): void
-getStream(streamId: string): string
-getStreamTokens(streamId: string): string[]
-flushStream(streamId: string): string
-clearStream(streamId: string): void
+new UltraStreamCache(storage?)
+// appendStreamToken, getStream, getStreamTokens, isStreaming, getActiveStreamIds, flushStream, clearStream, subscribe
+useUltraStream(streamId, options?: { cache?, throttleMs?, initialText? }): { text: string; isStreaming: boolean }
 
-trimContextWindow(messages: ChatMessage[], maxCount: number, options?: { preserveSystemPrompt?: boolean }): ChatMessage[]
+trimContextWindow(messages, maxCountOrOptions, options?): ChatMessage[]
+estimateTokens(text: string): number
 ```
 
-`VectorSearchResult` is `{ key, score, vector }`; `VectorDistanceResult` is `{ key, distance, vector }`. Vectors must be finite, non-empty `Float32Array` values. Mismatched dimensions are skipped; invalid queries and `topK <= 0` return `[]`; `topK` above the collection size is capped naturally. Zero-magnitude cosine vectors score `0`. Vectors are Base64-persisted and ownership-copied at the public boundary; search walks cached typed arrays directly.
+## Utilities, Batching, Atoms, Migrations & Middlewares
 
-`UltraStreamCache` is in-memory until `flushStream`. It does not publish React state, joins once per append burst, and releases its token array when flushed or cleared. `trimContextWindow` can keep an initial system message while retaining the newest messages.
+- `batchSet(updates, storage?, options?)`, `useBatchUpdate(storage?)`
+- `createAtom(key, initialValue, storage?)`, `useUltraAtom(atom)`
+- `createMigrationManager(storage, { migrations, targetVersion, versionKey? })`
+- `createNamespace(name, options?)`, `clearAll()`, `removeKey(key)`, `getAllKeys()`
+- `createLoggerMiddleware()`, `createValidatorMiddleware(rules)`, `createDevToolsMiddleware()`

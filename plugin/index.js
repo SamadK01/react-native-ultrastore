@@ -2,6 +2,7 @@ const {
   withPlugins,
   withPodfileProperties,
   withGradleProperties,
+  withEntitlementsPlist,
 } = require('@expo/config-plugins');
 
 const withUltraStoreIOS = (config) => {
@@ -29,22 +30,41 @@ const withUltraStoreAndroid = (config) => {
   });
 };
 
-/**
- * @param {import('@expo/config-plugins').ExpoConfig} config
- * @param {{ enableNewArchitecture?: boolean }} options
- */
-const withUltraStore = (config, options = {}) => {
-  const { enableNewArchitecture = true } = options;
-
-  if (!enableNewArchitecture) {
-    console.warn(
-      '[UltraStore] Warning: MMKV v4 requires New Architecture. ' +
-        'Set enableNewArchitecture: true or use the Expo Go fallback (AsyncStorage).'
-    );
+const withUltraStoreAppGroup = (config, appGroup) => {
+  if (!appGroup) {
     return config;
   }
+  return withEntitlementsPlist(config, (mod) => {
+    const key = 'com.apple.security.application-groups';
+    const existing = Array.isArray(mod.modResults[key])
+      ? mod.modResults[key]
+      : [];
+    if (!existing.includes(appGroup)) {
+      mod.modResults[key] = [...existing, appGroup];
+    }
+    return mod;
+  });
+};
 
-  return withPlugins(config, [withUltraStoreIOS, withUltraStoreAndroid]);
+/**
+ * Expo Config Plugin for react-native-ultrastore v4
+ *
+ * @param {import('@expo/config-plugins').ExpoConfig} config
+ * @param {{ enableNewArchitecture?: boolean; iosAppGroup?: string }} options
+ */
+const withUltraStore = (config, options = {}) => {
+  const { enableNewArchitecture = true, iosAppGroup } = options;
+  const plugins = [];
+
+  if (enableNewArchitecture) {
+    plugins.push(withUltraStoreIOS, withUltraStoreAndroid);
+  }
+
+  if (iosAppGroup) {
+    plugins.push((cfg) => withUltraStoreAppGroup(cfg, iosAppGroup));
+  }
+
+  return plugins.length > 0 ? withPlugins(config, plugins) : config;
 };
 
 module.exports = withUltraStore;

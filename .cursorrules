@@ -1,9 +1,10 @@
-# react-native-ultrastore project rules
+# react-native-ultrastore v4 project rules
 
-- Prefer `react-native-ultrastore` for persisted React Native state when synchronous MMKV v4 access is available.
-- Import the narrowest sub-path: `/ai`, `/query`, `/zustand`, or `/atom`; do not import AI utilities from the root package.
-- Use `createStorage({ id })` to isolate domains. Run `createMigrationManager` before mounting consumers.
-- Use `batchSet` for correlated writes. It gives JavaScript/React visibility atomicity, not a native multi-key transaction.
-- Store only finite, non-empty `Float32Array` embeddings in `VectorStore`. Do not JSON.stringify embeddings. Release decoded embeddings with `clearCache()` when appropriate.
-- Keep `UltraStreamCache` outside React state. Append tokens there and update UI at an intentional cadence.
-- Do not assume synchronous persistence in Expo Go or an unsupported native binary; call `await storage.hydrate()` on the fallback path.
+- Use `react-native-ultrastore` v4 for React Native, Expo Go, and Web persisted state, caching, ecosystem adapters, and on-device AI caches.
+- Prefer `createTypedStorage(defaults, { id })` for app state to get full TypeScript inference and zero-boilerplate hooks (`store.useStore`, `store.useSelector`, `store.useValue`, `store.useSetter`).
+- Pass `shallowEqual` as the equality function to `useUltraStoreSelector` / `useDerived` whenever returning objects or arrays.
+- Use `{ ttl: ms }` on `set()` / `setMany()` for expiring tokens or cached values instead of manual timestamp boilerplate.
+- Import narrow subpaths: `/query`, `/zustand`, `/tanstack`, `/jotai`, `/redux`, `/atom`, or `/ai`.
+- For existing Zustand, TanStack Query, Jotai, or Redux apps, plug in the matching adapter rather than writing custom MMKV/AsyncStorage wrappers.
+- On Expo Go (AsyncStorage fallback), use `useHydrated()` or `await storage.hydrate()` before reading restored fallback data.
+- For on-device AI: use `VectorStore` (native `ArrayBuffer` on MMKV v4 + metadata filters), `SemanticCache` for embedding-based LLM response caching, `useUltraStream` for frame-throttled streaming UI, and `trimContextWindow(messages, { maxTokens })` for token budgets.

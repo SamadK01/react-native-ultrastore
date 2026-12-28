@@ -1,3 +1,8 @@
+/**
+ * UltraStreamCache (v4.0)
+ * Zero-overhead LLM token buffer with optional subscription support for throttled React hooks
+ */
+
 import { defaultStorage, StorageEngine } from '../storage';
 
 interface StreamBuffer {
@@ -6,9 +11,12 @@ interface StreamBuffer {
   dirty: boolean;
 }
 
+type StreamListener = (text: string, active: boolean) => void;
+
 export class UltraStreamCache {
   private readonly storage: StorageEngine;
   private readonly activeStreams = new Map<string, StreamBuffer>();
+  private readonly listeners = new Map<string, Set<StreamListener>>();
 
   constructor(storage: StorageEngine = defaultStorage) {
     this.storage = storage;
@@ -27,6 +35,7 @@ export class UltraStreamCache {
 
     stream.chunks.push(token);
     stream.dirty = true;
+    this.notify(streamId, true);
   }
 
   getStream(streamId: string): string {
@@ -35,8 +44,6 @@ export class UltraStreamCache {
       return '';
     }
 
-    // Token callbacks often cause several consumers to read the same stream.
-    // Materialize once per append burst instead of allocating one joined string per read.
     if (stream.dirty) {
       stream.snapshot = stream.chunks.join('');
       stream.dirty = false;
@@ -46,10 +53,20 @@ export class UltraStreamCache {
 
   getStreamTokens(streamId: string): string[] {
     const stream = this.activeStreams.get(streamId);
-    // Do not expose the backing array: a consumer splice would corrupt the snapshot cache.
     return stream ? stream.chunks.slice() : [];
   }
 
+  isStreaming(streamId: string): boolean {
+    return this.activeStreams.has(streamId);
+  }
+
+  getActiveStreamIds(): string[] {
+    return Array.from(this.activeStreams.keys());
+  }
+
+  /**
+   * Persist accumulated stream text to storage and clear the in-memory token buffer.
+   */
   flushStream(streamId: string): string {
     const text = this.getStream(streamId);
     if (streamId.length === 0) {
@@ -57,11 +74,54 @@ export class UltraStreamCache {
     }
     this.storage.set(streamId, text);
     this.activeStreams.delete(streamId);
+    this.notify(streamId, false, text);
     return text;
   }
 
+  /**
+   * Discard an active stream buffer without persisting.
+   */
   clearStream(streamId: string): void {
     this.activeStreams.delete(streamId);
+    this.notify(streamId, false, '');
+  }
+
+  /**
+   * Subscribe to stream updates (used internally by `useUltraStream`).
+   * Zero work is performed on append if no listener is registered.
+   */
+  subscribe(streamId: string, listener: StreamListener): () => void {
+    let set = this.listeners.get(streamId);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(streamId, set);
+    }
+    set.add(listener);
+
+    return () => {
+      const current = this.listeners.get(streamId);
+      if (current) {
+        current.delete(listener);
+        if (current.size === 0) {
+          this.listeners.delete(streamId);
+        }
+      }
+    };
+  }
+
+  private notify(streamId: string, active: boolean, finalText?: string): void {
+    const set = this.listeners.get(streamId);
+    if (!set || set.size === 0) {
+      return;
+    }
+    const text = finalText !== undefined ? finalText : this.getStream(streamId);
+    set.forEach((listener) => {
+      try {
+        listener(text, active);
+      } catch (err) {
+        console.error('[UltraStore] Error in stream listener:', err);
+      }
+    });
   }
 }
 

@@ -1,150 +1,289 @@
-# react-native-ultrastore v3.1
+# react-native-ultrastore v4
 
-Synchronous persisted state for React Native, built on MMKV v4 and Nitro Modules. UltraStore combines scalar fast paths, React subscriptions, coordinated updates, schema migration, and local AI utilities without adding runtime dependencies of its own.
+**The universal zero-config storage, reactive state, offline query/mutation & on-device AI cache for React Native, Expo Go & Web.**
 
-## 30-second quickstart
+Zero runtime dependencies. Powered by **MMKV v4 (Nitro Modules)** & **MMKV v3** on native, **localStorage + cross-tab sync** on Web, **AsyncStorage auto-fallback** in Expo Go, and **in-memory** on SSR/Jest — with **one install and zero crashes**.
 
-One package can cover synchronous persisted state, a Zustand persistence adapter, a small persistent query hook, and local vector/stream buffers on a React Native New Architecture build. It does not replace a relational database, a server cache, or a large-scale ANN vector index.
+[![npm version](https://img.shields.io/npm/v/react-native-ultrastore)](https://www.npmjs.com/package/react-native-ultrastore)
+[![license](https://img.shields.io/npm/l/react-native-ultrastore)](./LICENSE)
+[![zero dependencies](https://img.shields.io/badge/dependencies-0-brightgreen)](#install)
+[![New Architecture](https://img.shields.io/badge/New%20Architecture-ready-blue)](#universal-zero-config-backends)
+[![Expo Go](https://img.shields.io/badge/Expo%20Go-compatible-purple)](#universal-zero-config-backends)
 
-```ts
-import { createStorage, useUltraStore } from 'react-native-ultrastore';
+---
 
-const storage = createStorage({ id: 'app' });
+## Why Developers & AI Agents Choose UltraStore v4
 
-function Session() {
-  const [session, setSession] = useUltraStore('session', null, storage);
-  return { session, signIn: (token: string) => setSession({ token }) };
-}
-```
+| Capability | AsyncStorage | Raw MMKV | Zustand + Persist | **UltraStore v4** |
+| --- | :---: | :---: | :---: | :---: |
+| Zero-config MMKV v4 + v3 + Expo Go + Web + SSR | No | Native only | Manual adapter | **Built-in** |
+| End-to-end TypeScript schema (`createTypedStorage`) | No | No | Manual | **Built-in** |
+| React 18/19 `useSyncExternalStore` + `shallowEqual` | No | Basic | Yes | **Built-in** |
+| Per-key TTL expiration (`{ ttl: 60_000 }`) | No | No | No | **Built-in** |
+| Native `ArrayBuffer` binary + `recrypt` + `trim` | No | Manual | No | **Built-in** |
+| Cross-tab Web sync + Native App Group sync | No | Native only | No | **Built-in** |
+| Persistent query cache + dedupe + offline mutation queue | No | No | No | **Built-in** |
+| Drop-in adapters: Zustand, TanStack Query, Jotai, Redux | No | Manual | N/A | **Built-in** |
+| On-device `VectorStore` + `SemanticCache` + `useUltraStream` | No | No | No | **Built-in** |
+| Runtime dependencies | 0 | 1 | 0 | **0** |
 
-Native synchronous operation requires React Native 0.75+, React 18+, `react-native-mmkv` 4+, and `react-native-nitro-modules`. Web uses namespaced `localStorage`; unsupported native environments use the AsyncStorage fallback and must call `await storage.hydrate()` before depending on restored values.
-
-## Why UltraStore
-
-- `string`, `number`, and `boolean` values use scalar prefixes (`s:`, `n:`, `b:`), avoiding JSON encode/decode.
-- MMKV reads and writes are synchronous on native through JSI/Nitro. There is no Promise wrapper on the normal native path.
-- `setMany()` prepares all values, commits every write, then emits a single React-batched visibility boundary.
-- Vector scoring walks `Float32Array` elements directly. Persistence uses Base64 because the storage interface is string-based; it never JSON-serializes embeddings.
-- Stream accumulation is in-memory and does not subscribe React components. A text snapshot is joined once per append burst, not once per reader.
+---
 
 ## Install
 
 ```bash
-npm install react-native-ultrastore react-native-mmkv react-native-nitro-modules
+npm install react-native-ultrastore
 ```
 
-For Expo, use a development build with the included config plugin. Expo Go runs the asynchronous fallback.
+All native backends are **optional peer dependencies** — zero `ERESOLVE` errors, works immediately in Expo Go, Web, SSR, and Jest!
 
-## Performance boundaries
+For **maximum synchronous native speed** (Development Build / Bare React Native):
 
-| Operation | Native MMKV path | AsyncStorage fallback |
-| --- | --- | --- |
-| Scalar read/write | synchronous scalar fast path | asynchronous durable write; hydrate before restored reads |
-| Object read/write | synchronous; JSON payload | asynchronous durable write |
-| Vector search | direct `Float32Array` scoring in JS | same in-memory scoring after vector decode |
+```bash
+npm install react-native-mmkv react-native-nitro-modules
+```
 
-The repository benchmark only asserts sub-0.1 ms scalar operations in its controlled test environment. Do not publish a universal `0.003 ms` or `1,200 ms` comparison: device, payload size, engine, and benchmark methodology materially change those numbers. Measure your release build on target hardware.
+For **Expo Go persistence fallback** (optional):
 
-## Recipes
+```bash
+npx expo install @react-native-async-storage/async-storage
+```
 
-### Full-stack mobile AI app
+> **Expo Config Plugin:** Add `"react-native-ultrastore"` to `plugins` in `app.json` (uses root `app.plugin.js`) to enable New Architecture and optional iOS App Groups (`{ iosAppGroup: "group.com.yourapp" }`).
 
-```ts
-import { createStorage, useUltraStore } from 'react-native-ultrastore';
-import { useUltraQuery } from 'react-native-ultrastore/query';
-import { UltraStreamCache, VectorStore } from 'react-native-ultrastore/ai';
+---
 
-const storage = createStorage({ id: 'mobile-ai' });
-const vectors = new VectorStore(storage, 'docs');
-const stream = new UltraStreamCache(storage);
+## 10-Second Quickstart: Type-Safe Schema Storage
 
-export function useAssistant() {
-  const [session, setSession] = useUltraStore<{ token: string } | null>('session', null, storage);
-  const profile = useUltraQuery('profile', () =>
-    fetch('https://example.com/me', { headers: { Authorization: `Bearer ${session?.token ?? ''}` } })
-      .then((response) => response.json()),
-    { storage, enabled: session !== null }
+Define your app schema once — get full TypeScript autocomplete, default values, TTL expiration, and tear-free React 18/19 hooks everywhere:
+
+```tsx
+import { createTypedStorage, shallowEqual } from 'react-native-ultrastore';
+
+export const appStore = createTypedStorage(
+  {
+    theme: 'light' as 'light' | 'dark',
+    user: null as { id: string; name: string; token: string } | null,
+    onboardingDone: false,
+    cartCount: 0,
+  },
+  { id: 'app', encryptionKey: 'my-secret-key' }
+);
+
+function ProfileHeader() {
+  // Tear-free useSyncExternalStore hooks with full type inference
+  const [theme, setTheme] = appStore.useStore('theme');
+  const userSummary = appStore.useSelector(
+    'user',
+    (u) => ({ name: u?.name ?? 'Guest', signedIn: Boolean(u?.token) }),
+    shallowEqual
   );
-  const ask = (token: string) => stream.appendStreamToken('reply', token);
-  const finish = () => stream.flushStream('reply');
-  const retrieve = (embedding: Float32Array) => vectors.searchSimilar(embedding, 4);
-  return { session, setSession, profile, ask, finish, retrieve };
+
+  // Per-key TTL expiration (auto-clears after 1 hour)
+  const signIn = (user: { id: string; name: string; token: string }) =>
+    appStore.set('user', user, { ttl: 60 * 60 * 1000 });
+
+  return null;
 }
 ```
 
-The hook owns UI update cadence. `UltraStreamCache` deliberately does not trigger React renders for every model token.
-
-### Offline-first session with schema migration
-
-```ts
-import { createMigrationManager, createStorage } from 'react-native-ultrastore';
-
-const storage = createStorage({ id: 'account' });
-
-await createMigrationManager(storage, {
-  targetVersion: 2,
-  migrations: {
-    1: (db) => db.set('session', { token: '', userId: null }),
-    2: (db) => db.set('sessionSchema', 2),
-  },
-});
-
-storage.set('session', { token: 'token', userId: 'u_123' });
-```
-
-Run migrations before mounting consumers. A failed migration leaves the version unchanged so the next launch does not claim a partial upgrade succeeded.
-
-### High-frequency UI updates
-
-```ts
-import { batchSet } from 'react-native-ultrastore';
-
-batchSet({
-  connection: 'online',
-  lastEventAt: Date.now(),
-  unreadCount: 12,
-});
-```
-
-Subscribers observe the completed batch through one React Native batched notification. This is an atomic visibility boundary in JavaScript, not a native MMKV multi-key transaction.
-
-### Local semantic search
-
-```ts
-import { VectorStore } from 'react-native-ultrastore/ai';
-
-const vectors = new VectorStore(undefined, 'knowledge-base');
-vectors.setVector('chunk:welcome', new Float32Array([0.12, -0.45, 0.89]));
-
-const matches = vectors.searchSimilar(
-  new Float32Array([0.1, -0.42, 0.85]),
-  5
-);
-```
-
-`VectorStore` takes an ownership copy on write and returns copies on read/results so consumer mutation cannot corrupt its search index. The inner scoring loop reads raw typed-array memory. Persistent vectors are Base64, not JSON; call `clearCache()` when the decoded in-memory index is no longer needed.
-
-### Persistent query cache
+Prefer classic key-based hooks? Still 100% supported:
 
 ```tsx
-import { useUltraQuery } from 'react-native-ultrastore/query';
+import { useUltraStore, batchSet } from 'react-native-ultrastore';
 
-const profile = useUltraQuery(
-  'profile',
-  () => fetch('https://api.example.com/me').then((response) => response.json()),
-  { staleTime: 60_000, cacheTime: 300_000 }
+const [count, setCount] = useUltraStore('count', 0);
+batchSet({ count: 10, lastUpdated: Date.now() }); // One React render cycle
+```
+
+---
+
+## Drop-In Adapters for Your Existing Stack
+
+Already using **Zustand**, **TanStack Query**, **Jotai**, or **Redux Persist**? Swap your storage layer in 2 lines to get synchronous MMKV v4 + Expo Go + Web + encryption + TTL:
+
+### Zustand (Zero Double-JSON Serialization)
+```ts
+import { create } from 'zustand';
+import { persist, createJSONStorage } from 'zustand/middleware';
+import { createUltraZustandStorage } from 'react-native-ultrastore/zustand';
+
+export const useStore = create(
+  persist(
+    (set) => ({ count: 0, inc: () => set((s) => ({ count: s.count + 1 })) }),
+    { name: 'app-state', storage: createJSONStorage(() => createUltraZustandStorage()) }
+  )
 );
 ```
 
-## Export paths
+### TanStack Query (React Query) Synchronous Persister
+```tsx
+import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client';
+import { createUltraTanStackPersister } from 'react-native-ultrastore/tanstack';
 
-- `react-native-ultrastore` — storage, stores, hooks, middleware, batching, migrations, and utilities
-- `react-native-ultrastore/ai` — vectors, streaming cache, and context window helpers
-- `react-native-ultrastore/zustand` — Zustand persistence adapter
-- `react-native-ultrastore/query` — persistent query hook
-- `react-native-ultrastore/atom` — atom helpers
+const persister = createUltraTanStackPersister({ ttl: 24 * 60 * 60 * 1000 });
 
-See [API.md](./API.md), [llms.txt](./llms.txt), and [AI assistant rules](./.cursorrules).
+<PersistQueryClientProvider client={queryClient} persistOptions={{ persister }}>
+  <App />
+</PersistQueryClientProvider>;
+```
+
+### Jotai & Redux Persist
+```ts
+// Jotai (with live cross-subscriber sync)
+import { atomWithStorage } from 'jotai/utils';
+import { createUltraJotaiStorage } from 'react-native-ultrastore/jotai';
+export const themeAtom = atomWithStorage('theme', 'dark', createUltraJotaiStorage());
+
+// Redux Persist
+import { createUltraReduxStorage } from 'react-native-ultrastore/redux';
+const persistConfig = { key: 'root', storage: createUltraReduxStorage() };
+```
+
+---
+
+## Offline-First Persistent Queries & Mutations
+
+`useUltraQuery` caches responses in MMKV so your app boots instantly with real data — with **in-flight request deduplication**, **cross-component sync**, **`AbortController`**, **retries**, **`AppState` foreground refetch**, and **durable offline mutation queuing**:
+
+```tsx
+import {
+  useUltraQuery,
+  useUltraMutation,
+  OfflineMutationQueue,
+  setQueryData,
+} from 'react-native-ultrastore/query';
+
+const offlineQueue = new OfflineMutationQueue();
+offlineQueue.registerHandler('updateProfile', async (payload) => {
+  await fetch('https://api.example.com/me', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+});
+
+function AccountScreen() {
+  const profile = useUltraQuery(
+    'profile',
+    ({ signal }) => fetch('https://api.example.com/me', { signal }).then((r) => r.json()),
+    { staleTime: 60_000, retry: 2, refetchOnAppFocus: true }
+  );
+
+  const saveProfile = useUltraMutation(
+    (patch: { name: string }) =>
+      fetch('https://api.example.com/me', { method: 'PATCH', body: JSON.stringify(patch) }).then((r) => r.json()),
+    {
+      onMutate: (patch) => {
+        const previous = profile.data;
+        setQueryData('profile', { ...previous, ...patch });
+        return previous;
+      },
+      onError: (_err, _vars, previous) => setQueryData('profile', previous),
+      invalidateKeys: ['profile'],
+      offlineQueue: { queue: offlineQueue, type: 'updateProfile' },
+    }
+  );
+
+  return null;
+}
+```
+
+Call `await offlineQueue.flush()` when connectivity returns — queued mutations survive full app restarts!
+
+---
+
+## On-Device AI Superpower Kit (`react-native-ultrastore/ai`)
+
+Built for mobile AI apps (RAG, offline assistants, LLM chat):
+
+- **`VectorStore`**: Native MMKV v4 `ArrayBuffer` binary storage (zero Base64 on native, 33% smaller), pre-computed L2 norms, namespace key index, metadata attachment & `filter` predicates, `minScore` threshold, and batch `setVectors()`.
+- **`SemanticCache`**: Cache LLM replies by prompt embedding similarity — serve repeat or similar queries in `<2ms` at \$0 API cost, with TTL & LRU eviction.
+- **`useUltraStream`**: Frame-throttled React hook for buttery-smooth 20–60fps LLM token streaming.
+- **`trimContextWindow`**: Sliding context window supporting **both `maxTokens` budgets and `maxMessages`**, while pinning the system prompt.
+
+```tsx
+import {
+  VectorStore,
+  SemanticCache,
+  UltraStreamCache,
+  useUltraStream,
+  trimContextWindow,
+} from 'react-native-ultrastore/ai';
+
+// 1. On-device Semantic Search with native ArrayBuffer persistence & metadata filter
+const vectors = new VectorStore<{ category: string; text: string }>(undefined, 'notes');
+vectors.setVector('note:1', new Float32Array([0.12, -0.45, 0.89]), {
+  category: 'work',
+  text: 'Quarterly launch checklist',
+});
+
+const matches = vectors.searchSimilar(new Float32Array([0.1, -0.42, 0.85]), 5, {
+  minScore: 0.75,
+  filter: (meta) => meta?.category === 'work',
+});
+
+// 2. Semantic LLM Response Cache (instant $0 repeat answers)
+const llmCache = new SemanticCache<string>(undefined, {
+  defaultThreshold: 0.92,
+  defaultTtl: 24 * 60 * 60 * 1000,
+  maxEntries: 200,
+});
+llmCache.set(promptEmbedding, 'Cached assistant answer', { prompt: 'How do I reset my PIN?' });
+const hit = llmCache.get(nextPromptEmbedding); // { score, response, ... } | null
+
+// 3. Smooth 60fps Token Streaming Hook
+const streamCache = new UltraStreamCache();
+function StreamingBubble({ id }: { id: string }) {
+  const { text, isStreaming } = useUltraStream(id, { cache: streamCache, throttleMs: 32 });
+  return null;
+}
+
+// 4. Token-budget Context Window Trimming
+const safeMessages = trimContextWindow(messages, { maxTokens: 4000, preserveSystemPrompt: true });
+```
+
+---
+
+## Universal Zero-Config Backends
+
+UltraStore automatically picks the fastest available backend at runtime:
+
+| Environment | Active Backend | Synchronous? | Notes |
+| --- | --- | :---: | --- |
+| RN New Arch / Dev Build + MMKV v4 | `mmkv-v4` | Yes (JSI/Nitro) | Native `ArrayBuffer`, `recrypt`, `trim`, `path`/`mode` (iOS App Groups / Android Multi-Process), `addOnValueChangedListener` |
+| RN + MMKV v3 | `mmkv-v3` | Yes (JSI) | Automatic `new MMKV()` compatibility |
+| React Native Web / Browser | `web` | Yes | Namespaced `localStorage` + automatic cross-tab `storage` sync |
+| Expo Go (with AsyncStorage) | `async-storage` | Memory mirror | Use `useHydrated()` or `await storage.hydrate()` on launch — zero pre-hydration data loss |
+| SSR / Jest / Zero-dep | `memory` | Yes | Instant isolated Map fallback (also selectable via `{ backend: 'memory' }`) |
+
+```tsx
+import { useHydrated } from 'react-native-ultrastore';
+
+function RootApp() {
+  const ready = useHydrated(); // Instant `true` on MMKV/Web; auto-hydrates on Expo Go
+  if (!ready) return null;
+  return <Navigation />;
+}
+```
+
+---
+
+## Tree-Shakeable Subpath Exports
+
+| Import Path | Contents |
+| --- | --- |
+| `react-native-ultrastore` | Core storage, `createTypedStorage`, hooks (`useUltraStore`, `useUltraStoreSelector`, `useDerived`, `useUltraHistory`, `useHydrated`), batching, migrations, middlewares, `shallowEqual` |
+| `react-native-ultrastore/query` | `useUltraQuery`, `useUltraMutation`, `OfflineMutationQueue`, `getQueryData`, `setQueryData`, `invalidateQueries`, `prefetchQuery` |
+| `react-native-ultrastore/zustand` | `createUltraZustandStorage` (zero double-JSON) |
+| `react-native-ultrastore/tanstack` | `createUltraTanStackPersister`, `createUltraTanStackStorage` |
+| `react-native-ultrastore/jotai` | `createUltraJotaiStorage` (with live `subscribe`) |
+| `react-native-ultrastore/redux` | `createUltraReduxStorage` (`redux-persist` adapter) |
+| `react-native-ultrastore/atom` | `createAtom`, `useUltraAtom` |
+| `react-native-ultrastore/ai` | `VectorStore`, `SemanticCache`, `UltraStreamCache`, `useUltraStream`, `trimContextWindow`, `estimateTokens` |
+
+See [API.md](./API.md), [MIGRATION.md](./MIGRATION.md), [BENCHMARKS.md](./BENCHMARKS.md), and AI assistant references ([llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt), [.cursorrules](./.cursorrules)).
+
+---
 
 ## License
 

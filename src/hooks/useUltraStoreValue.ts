@@ -1,25 +1,14 @@
 /**
- * useUltraStoreValue Hook
- * Read-only hook for accessing store value
+ * useUltraStoreValue Hook (v4.0)
+ * Read-only tear-free hook for accessing store value
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useCallback, useSyncExternalStore } from 'react';
 import { getStore } from '../store';
 import type { StorageEngine } from '../storage';
 
 /**
- * Read-only hook to access store value
- * Use this when you only need to read, not update
- *
- * @param key - Store key
- * @param initialValue - Initial value if not persisted
- * @param storage - Optional custom storage instance
- * @returns Current value
- *
- * @example
- * ```tsx
- * const user = useUltraStoreValue('user', { name: '', token: '' });
- * ```
+ * Read-only hook to subscribe to a store value without mutating disk on read.
  */
 export function useUltraStoreValue<T>(
   key: string,
@@ -27,23 +16,13 @@ export function useUltraStoreValue<T>(
   storage?: StorageEngine
 ): T {
   const store = getStore(key, initialValue, storage);
-  const [value, setValue] = useState<T>(store.getValue());
-  const isMountedRef = useRef(true);
 
-  useEffect(() => {
-    isMountedRef.current = true;
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => store.subscribe(onStoreChange),
+    [store]
+  );
 
-    const unsubscribe = store.subscribe((newValue) => {
-      if (isMountedRef.current) {
-        setValue(newValue);
-      }
-    });
+  const getSnapshot = useCallback(() => store.getValue(), [store]);
 
-    return () => {
-      isMountedRef.current = false;
-      unsubscribe();
-    };
-  }, [store]);
-
-  return value;
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
